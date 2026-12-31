@@ -10,6 +10,7 @@ import os
 import queue
 import re
 import select
+import sys
 import threading
 from pathlib import Path
 
@@ -26,6 +27,10 @@ class DeviceNotFound(RuntimeError):
 
 def find_thr_midi() -> tuple[str, str]:
     """Return (device path, card description) for the first THR-II found."""
+    if sys.platform == "darwin":
+        from .coremidi import detect
+        name = detect()
+        return name, name
     for line in CARDS.read_text().splitlines():
         match = re.match(r"\s*(\d+)\s+\[.*?\]:\s+(.*)", line)
         if match and "THR" in match.group(2).upper():
@@ -113,6 +118,8 @@ def release_bluetooth() -> None:
     link drops. BlueZ reconnects a paired amp by itself, so this disconnects it and stops
     BlueZ reconnecting it. Connect over Bluetooth in the app brings it back.
     """
+    if sys.platform == "darwin":
+        return
     try:
         from .ble import release
     except ImportError:
@@ -127,6 +134,11 @@ def open_transport(via: str = "auto", bluetooth: bool = True):
     ``auto`` prefers USB. Without USB it uses a paired THR-II Wireless over Bluetooth,
     asking BlueZ to connect it if needed. ``usb`` and ``bluetooth`` force one or the other.
     """
+    if sys.platform == "darwin":
+        if via == "bluetooth":
+            raise DeviceNotFound("Direct Bluetooth LE is not supported on macOS. Use USB.")
+        from .coremidi import CoreMidi
+        return CoreMidi()
     usb_error = None
     if via in ("auto", "usb"):
         try:

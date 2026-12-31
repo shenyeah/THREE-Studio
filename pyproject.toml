@@ -9,7 +9,7 @@ description = "Native Linux control for Yamaha THR-II amps over USB and Bluetoot
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["python-rtmidi>=1.5.8; sys_platform == 'darwin'"]
 keywords = ["yamaha", "thr", "thr30ii", "guitar", "amp", "midi", "sysex", "gtk4", "libadwaita"]
 classifiers = [
     "Operating System :: POSIX :: Linux",

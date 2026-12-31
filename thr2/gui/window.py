@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import sys
 
 import gi
 
@@ -293,7 +294,11 @@ class THRWindow(Adw.ApplicationWindow):
         bt_button.add_css_class("pill")
         bt_button.add_css_class("suggested-action")
         bt_button.connect("clicked", self._connect_bluetooth)
-        self.waiting.set_child(bt_button)
+        if sys.platform == "darwin":
+            self.link_bt.set_visible(False)
+            self.waiting.set_description("Turn on your THR-II and connect it via USB.")
+        else:
+            self.waiting.set_child(bt_button)
         self.stack.add_named(self.waiting, "waiting")
         self.scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
                                            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
@@ -463,12 +468,14 @@ class THRWindow(Adw.ApplicationWindow):
             usb_up = True
         except (DeviceNotFound, OSError):
             usb_up = False
-        try:
-            from ..ble import find_thr
-            info = find_thr()
-            bt_up = bool(info and info["connected"])
-        except Exception:
-            bt_up = False
+        bt_up = False
+        if sys.platform != "darwin":
+            try:
+                from ..ble import find_thr
+                info = find_thr()
+                bt_up = bool(info and info["connected"])
+            except Exception:
+                pass
         active = self.transport if self._connected else None
         self.link_usb.set_state(usb_up or active == "USB", active == "USB")
         self.link_bt.set_state(bt_up or active == "Bluetooth", active == "Bluetooth")
