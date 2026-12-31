@@ -1,6 +1,6 @@
 """THR-II MIDI transport for macOS via RtMidi's CoreMIDI backend."""
 
-import queue
+import time
 import re
 
 import rtmidi
@@ -31,31 +31,42 @@ class CoreMidi:
     kind = "USB"
 
     def __init__(self):
-        self.messages = queue.Queue()
         try:
             self.source = rtmidi.MidiIn()
             self.sink = rtmidi.MidiOut()
             inputs, outputs = self.source.get_ports(), self.sink.get_ports()
             self.path = select_port(inputs, outputs)
             self.source.ignore_types(sysex=False)
-            self.source.set_callback(self._receive)
             self.source.open_port(inputs.index(self.path))
             self.sink.open_port(outputs.index(self.path))
+            self._next_check = time.monotonic() + 1
         except rtmidi.RtMidiError as err:
             self.close()
             raise DeviceNotFound(str(err)) from err
 
-    def _receive(self, event, _data):
-        message = bytes(event[0])
-        if message.startswith(b"\xf0") and message.endswith(b"\xf7"):
-            log.frame("RX", message, "usb")
-            self.messages.put(message)
-
     def receive(self, timeout=None):
-        try:
-            return self.messages.get(timeout=timeout)
-        except queue.Empty:
-            return None
+        # Consume RtMidi's native queue on the worker thread. A Python callback
+        # would retain this transport after a failed handshake and race teardown.
+        if time.monotonic() >= self._next_check:
+            self._next_check = time.monotonic() + 1
+            if not self.alive():
+                raise OSError("THR-II USB MIDI disconnected")
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            try:
+                event = self.source.get_message()
+            except rtmidi.RtMidiError as err:
+                raise OSError(str(err)) from err
+            if event:
+                message = bytes(event[0])
+                if message.startswith(b"\xf0") and message.endswith(b"\xf7"):
+                    log.frame("RX", message, "usb")
+                    return message
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return None
+            if not event:
+                time.sleep(0.002 if remaining is None else min(remaining, 0.002))
 
     def write(self, data):
         log.frame("TX", data, "usb")

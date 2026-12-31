@@ -123,9 +123,13 @@ class THR:
     def open(cls, path: str | None = None, load_symbols: bool = True, via: str = "auto",
              bluetooth: bool = True) -> THR:
         thr = cls(RawMidi(path) if path else open_transport(via, bluetooth))
-        if thr.midi.kind == "USB":
-            release_bluetooth()
-        thr.connect(load_symbols=load_symbols)
+        try:
+            if thr.midi.kind == "USB":
+                release_bluetooth()
+            thr.connect(load_symbols=load_symbols)
+        except BaseException:
+            thr.close()
+            raise
         return thr
 
     def close(self) -> None:
@@ -156,7 +160,6 @@ class THR:
             if self.identity:
                 break
         if not self.identity:
-            self.midi.close()
             raise THRError("The amp isn't answering. Turn it off and on; if it's updating its firmware, "
                            "let that finish.")
         LOG.info("Amp identified: family 0x%02x model %d firmware %s", self.identity["family"],
@@ -261,6 +264,15 @@ class THR:
         if cache.exists():
             LOG.debug("Symbol table from cache %s", cache)
             return json.loads(cache.read_text())
+        # Optional local compatibility map. Never treat it as a device download.
+        if self.identity.get("model") == 1 and self.firmware == 0x01500062:
+            compat = CACHE_DIR / "thr10ii-w-01500062-compat.json"
+            if compat.is_file():
+                names = json.loads(compat.read_text())
+                if len(names) != 373 or names[268] != "Amp" or names[316] != "GuitarProc":
+                    raise THRError("Invalid THR10II Wireless compatibility map.")
+                LOG.warning("Using local THR10II Wireless 1.44 symbol map for 1.50.0b")
+                return names
         LOG.info("Downloading the symbol table from the amp")
         data = self.command(0, 0x03, timeout=10).data
         count = int.from_bytes(data[0:4], "little")

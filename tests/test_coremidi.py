@@ -36,3 +36,8 @@ class CoreMidiTests(unittest.TestCase):
         frame = b"\xf0\x7d" + bytes(range(128)) * 16 + b"\xf7"
         midi.write(frame)
         self.assertEqual(midi.receive(timeout=2), frame)
+        self.assertIsNone(midi.receive(timeout=0))
+        sender.close_port()
+        midi._next_check = 0
+        with self.assertRaisesRegex(OSError, "disconnected"):
+            midi.receive(timeout=0)

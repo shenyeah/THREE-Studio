@@ -156,6 +156,14 @@ class AmpWorker(threading.Thread):
         except Exception:
             pass
         self.thr = None
+        # Never replay old knob changes or queued saves after reconnecting.
+        with self._lock:
+            self._pending.clear()
+        while True:
+            try:
+                self._commands.get_nowait()
+            except queue.Empty:
+                break
         GLib.idle_add(self._on_status, False, reason)
 
     def _refresh(self) -> None:

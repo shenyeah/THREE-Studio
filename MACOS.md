@@ -31,11 +31,37 @@ make check PYTHON="$prefix/bin/python"
 
 ## 验证范围
 
-- GTK 环境运行 27 项测试，包含虚拟 CoreMIDI 双向 SysEx 回环。精简版 .venv 缺少 GI，会跳过 6 项蓝牙测试。
+- GTK 环境运行 29 项测试，包含虚拟 CoreMIDI 双向 SysEx 回环。精简版 .venv 缺少 GI，会跳过 6 项蓝牙测试。
 - 已验证演示渲染和无设备等待页。GTK 偶尔输出 skipped frame 警告。
-- 当前仅匹配含 THR10II 或 THR30II 的同名输入输出端口。若系统端口名称不同，用以下命令查看。实际握手、旋钮同步、预设读写待实机验证。
+- 当前仅匹配含 THR10II 或 THR30II 的同名输入输出端口。若系统端口名称不同，用以下命令查看。THR10II Wireless 1.50.0b 实测完成 20 次 USB 握手、当前音色、全局音量和五个预设名称读取。未测试写入或实体旋钮联动。
 - 尚未移植 BlueZ 蓝牙直连和 PipeWire 录音电平表。
 
 ```sh
 .venv/bin/python -c 'import rtmidi; print(rtmidi.MidiIn().get_ports(), rtmidi.MidiOut().get_ports())'
 ```
+
+## THR10II Wireless 1.50.0b 兼容处理
+
+本机通过 USB 请求符号表时只收到第 32 号尾包。使用同型号 [1.44.0a 符号表](https://github.com/hnikolov/THRII_USB_Pedal/blob/b2b949deacc489b42771ec66449336a31b285849/doc/thr10ii_w_symbol_table_1_44_0_a.txt) 作为本地兼容表。推算长度 8221 字节，最后 37 字节与设备回传一致。主要参数与实机读数相符，仍不能保证全部符号完全一致。
+
+兼容表位于 ~/.cache/thr2/thr10ii-w-01500062-compat.json，单独命名。已有设备原生缓存时优先使用原生缓存。退出应用后移走兼容表即可重新尝试原生下载。清理缓存后可用以下命令恢复本机兼容表。
+
+```sh
+.venv/bin/python - <<'PY'
+from pathlib import Path
+from thr2.client import CACHE_DIR
+import json
+src = Path.home() / ".local/share/three-studio/ref.txt"
+names = []
+for line in src.read_text().splitlines():
+    if " : " in line:
+        name, index = line.split(" : ")
+        assert int(index) == len(names)
+        names.append(name)
+assert len(names) == 373 and names[268] == "Amp" and names[316] == "GuitarProc"
+CACHE_DIR.mkdir(exist_ok=True, parents=True)
+(CACHE_DIR / "thr10ii-w-01500062-compat.json").write_text(json.dumps(names))
+PY
+```
+
+桌面应用运行独立副本。日志见 ~/Library/Logs/THR-II-Control.log，重新打开时会覆盖。排查闪退时先保留日志。

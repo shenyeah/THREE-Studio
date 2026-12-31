@@ -100,8 +100,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="Open with sample settings and no amp")
     parser.add_argument("--theme", help="Show this theme without saving it as your choice (for screenshots)")
     args, rest = parser.parse_known_args(argv)
-    if args.debug:
+    if args.debug or sys.platform == "darwin":
         log.to_stderr()
+    if args.debug:
         log.enable_debug(True)
     app = THRApplication(args.screenshot, args.height, args.demo, args.theme)
     if args.screenshot or args.demo:
