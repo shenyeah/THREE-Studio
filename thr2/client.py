@@ -80,6 +80,8 @@ AMP_NAMES = {
 }
 
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "thr2"
+BUNDLED_SYMBOL_DIR = Path(__file__).resolve().parent / "data"
+COMPAT_SYMBOL_FILE = "thr10ii_w_symbols_1_44_0_a.json"
 LOG = log.get("client")
 
 
@@ -192,21 +194,22 @@ class THR:
         self.midi.write(frame.encode())
 
     def command(self, ab: int, opcode: int, body: bytes = b"", standalone: bool = False,
-                timeout: float = 2.0) -> Answer:
+                timeout: float = 2.0, quiet: bool = False) -> Answer:
         """Send a command and wait for its answer frame(s).
 
         A-commands with a body go out as a header frame (opcode, body length) followed by a
         body frame. Some B-commands carry the body inside the header frame instead; pass
-        ``standalone=True`` for those.
+        ``standalone=True`` for those. ``quiet=True`` is for short speculative reads: a
+        timeout is logged at debug level and not counted as a missed answer.
         """
         if standalone or not body:
             self._send(ab, words(opcode, len(body)) + body)
         else:
             self._send(ab, words(opcode, len(body)))
             self._send(ab, body)
-        return self._await_answer(ab, timeout)
+        return self._await_answer(ab, timeout, quiet=quiet)
 
-    def _await_answer(self, ab: int, timeout: float) -> Answer:
+    def _await_answer(self, ab: int, timeout: float, quiet: bool = False) -> Answer:
         deadline = time.monotonic() + timeout
         total = None
         data = bytearray()
@@ -237,8 +240,13 @@ class THR:
                 data = data[:total]
                 self.missed = 0
                 return Answer(unpack_words(bytes(data)), bytes(data))
-        self.missed += 1
-        LOG.warning("Timed out waiting for an answer (group %s, got %d of %s bytes)", "AB"[ab], len(data), total)
+        if quiet:
+            LOG.debug("No answer within %.1f s (quiet read, group %s, got %d of %s bytes)",
+                      timeout, "AB"[ab], len(data), total)
+        else:
+            self.missed += 1
+            LOG.warning("Timed out waiting for an answer (group %s, got %d of %s bytes)",
+                        "AB"[ab], len(data), total)
         raise THRError("Timed out waiting for the amp to answer.")
 
     def _drain(self, seconds: float) -> None:
@@ -264,17 +272,29 @@ class THR:
         if cache.exists():
             LOG.debug("Symbol table from cache %s", cache)
             return json.loads(cache.read_text())
-        # Optional local compatibility map. Never treat it as a device download.
-        if self.identity.get("model") == 1 and self.firmware == 0x01500062:
-            compat = CACHE_DIR / "thr10ii-w-01500062-compat.json"
-            if compat.is_file():
+        # Firmware 1.50.0b only sends the final frame of the 33-frame A 0x03
+        # symbol-table reply (a device firmware bug), so use the verified bundled
+        # THR10II Wireless 1.44.0a map for that exact model/firmware instead.
+        if self.family == 0x24 and self.identity.get("model") == 1 and self.firmware == 0x01500062:
+            compat = BUNDLED_SYMBOL_DIR / COMPAT_SYMBOL_FILE
+            try:
                 names = json.loads(compat.read_text())
-                if len(names) != 373 or names[268] != "Amp" or names[316] != "GuitarProc":
-                    raise THRError("Invalid THR10II Wireless compatibility map.")
-                LOG.warning("Using local THR10II Wireless 1.44 symbol map for 1.50.0b")
-                return names
+            except (OSError, ValueError) as err:
+                raise THRError(f"Bundled THR10II Wireless symbol map is missing or unreadable: {compat} ({err})") from err
+            if not isinstance(names, list) or len(names) != 373 or names[268] != "Amp" or names[316] != "GuitarProc":
+                raise THRError(f"Invalid bundled THR10II Wireless symbol map: {compat}")
+            LOG.warning("Firmware 1.50.0b only sends the last frame of the symbol table; "
+                        "using bundled THR10II Wireless 1.44.0a map (%d names)", len(names))
+            return names
         LOG.info("Downloading the symbol table from the amp")
-        data = self.command(0, 0x03, timeout=10).data
+        try:
+            data = self.command(0, 0x03, timeout=10).data
+        except THRError as err:
+            raise THRError(
+                "Couldn't download the symbol table from the amp. Firmware 1.50.0b is known to send only "
+                "the last frame of this dump; a bundled symbol map is enabled only for THR-II model 1 "
+                "(THR10II Wireless) on firmware 1.50.0b."
+            ) from err
         count = int.from_bytes(data[0:4], "little")
         table = data[8:8 + 12 * count]
         strings = data[8 + 12 * count:]
@@ -466,8 +486,8 @@ class THR:
                     return
         LOG.debug("No store report from the amp within %.1f s", timeout)
 
-    def dump(self, index: int = ACTUAL_SETTINGS) -> Patch:
-        data = self.command(1, 0x0C, words(index), standalone=True, timeout=10).data
+    def dump(self, index: int = ACTUAL_SETTINGS, timeout: float = 10, quiet: bool = False) -> Patch:
+        data = self.command(1, 0x0C, words(index), standalone=True, timeout=timeout, quiet=quiet).data
         return parse_patch(data[16:], self.symbol)
 
     def _queue_event(self, frame: Frame, raw: bytes) -> None:

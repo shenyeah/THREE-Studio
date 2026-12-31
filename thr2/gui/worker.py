@@ -27,6 +27,19 @@ from ..device import DeviceNotFound, release_bluetooth
 
 AMP_KNOBS = ("Bass", "Mid", "Treble", "Drive", "Master")
 MAX_MISSED = 2
+# After a preset write batch or a burst of model-change events (for example while
+# turning a composite EFFECT/ECHO-REVERB knob) the amp keeps reporting changes and
+# drops an immediate B-group dump, so wait/drain events before refreshing.
+WRITE_SETTLE_SECONDS = 0.5
+# Any device activity (0x03/0x04/0x06 reports) resets this quiet window, so a refresh
+# waits until the knob has really stopped moving.
+EVENT_QUIET_SECONDS = 1.5
+# A user-requested recall (button click or the amp's 0x02 recalled event) only needs a
+# brief settle; it must not wait behind a stale knob-event quiet window.
+RECALL_SETTLE_SECONDS = 0.1
+# A normal dump answers in about 0.1 s. Speculative refreshes use this shorter timeout
+# and are retried quietly instead of blocking the event pump for 10 s and showing a toast.
+REFRESH_DUMP_TIMEOUT = 1.0
 
 
 @dataclass
@@ -57,6 +70,8 @@ class AmpWorker(threading.Thread):
         self._bluetooth_backoff = 5.0
         self._next_release = 0.0
         self._refresh_requested = False
+        self._refresh_not_before = 0.0
+        self._refresh_event_driven = False
         self.thr: THR | None = None
         self.last_patch = None
 
@@ -88,9 +103,7 @@ class AmpWorker(threading.Thread):
                 self._run_commands()
                 self._pump_events()
                 self._keep_bluetooth_down()
-                if self._refresh_requested:
-                    self._refresh_requested = False
-                    self._refresh()
+                self._maybe_refresh()
             except (OSError, THRError) as err:
                 LOG.warning("%s", err)
                 if self._device_gone():
@@ -131,7 +144,7 @@ class AmpWorker(threading.Thread):
         LOG.info("Connected over %s", self.thr.midi.kind)
         GLib.idle_add(self._on_status, True, self.thr.midi.kind)
         try:
-            self._refresh()
+            self._refresh(strict=True)
         except (OSError, THRError) as err:
             LOG.warning("Reading the amp's settings failed: %s", err)
             self._disconnect("The amp stopped answering. Turn it off and on.")
@@ -166,9 +179,37 @@ class AmpWorker(threading.Thread):
                 break
         GLib.idle_add(self._on_status, False, reason)
 
-    def _refresh(self) -> None:
+    def _schedule_refresh(self, settle: float = 0.0, *, event_driven: bool = False) -> None:
+        """Request a refresh; user commands override quiet-event deadlines."""
+        now = time.monotonic()
+        self._refresh_requested = True
+        self._refresh_event_driven = event_driven
+        if event_driven:
+            if settle:
+                self._refresh_not_before = max(self._refresh_not_before, now + settle)
+        else:
+            self._refresh_not_before = now + settle if settle else 0.0
+
+    def _maybe_refresh(self) -> None:
+        if not self._refresh_requested or time.monotonic() < self._refresh_not_before:
+            return
+        self._refresh_requested = False
+        self._refresh_not_before = 0.0
+        self._refresh_event_driven = False
+        self._refresh()
+
+    def _refresh(self, strict: bool = False) -> None:
         thr = self.thr
-        state = AmpState(identity=thr.identity, firmware=thr.firmware_text, patch=thr.dump())
+        if strict:
+            patch = thr.dump()
+        else:
+            try:
+                patch = thr.dump(timeout=REFRESH_DUMP_TIMEOUT, quiet=True)
+            except THRError:
+                LOG.debug("Refresh dump timed out; retrying after the device is quiet")
+                self._schedule_refresh(EVENT_QUIET_SECONDS, event_driven=True)
+                return
+        state = AmpState(identity=thr.identity, firmware=thr.firmware_text, patch=patch)
         self.last_patch = state.patch
         for name in ("GuitarVolume", "AudioVolume"):
             state.globals[name] = thr.get_global(name)
@@ -193,7 +234,7 @@ class AmpWorker(threading.Thread):
             getattr(self, f"_cmd_{name}")(*args)
 
     def _cmd_refresh(self) -> None:
-        self._refresh_requested = True
+        self._schedule_refresh()
 
     def _cmd_unit_type(self, unit: str, type_name: str, keep_knobs: bool) -> None:
         thr = self.thr
@@ -205,12 +246,12 @@ class AmpWorker(threading.Thread):
             GLib.idle_add(self._on_error, f"The amp didn't accept {type_name}.")
         for key, value in knobs.items():
             thr.set_param(unit, key, value)
-        self._refresh_requested = True
+        self._schedule_refresh(WRITE_SETTLE_SECONDS)
 
     def _cmd_system(self, name: str, value: int) -> None:
         if not self.thr.set_system(name, value):
             GLib.idle_add(self._on_error, "The amp didn't accept that setting.")
-        self._refresh_requested = True
+        self._schedule_refresh()
 
     def _cmd_load_preset(self, preset: dict, name: str, keep_backup: bool, hold: dict | None = None) -> None:
         backup = None
@@ -230,7 +271,7 @@ class AmpWorker(threading.Thread):
             raise
         if skipped:
             LOG.debug("Not accepted: %s", skipped)
-        self._refresh_requested = True
+        self._schedule_refresh(WRITE_SETTLE_SECONDS)
         GLib.idle_add(self._on_result, "loaded", name, backup, skipped)
 
     def _cmd_store_memory(self, index: int, name: str) -> None:
@@ -246,7 +287,7 @@ class AmpWorker(threading.Thread):
         except Exception as err:
             GLib.idle_add(self._on_result, "stored", index, False, str(err))
             raise
-        self._refresh_requested = True
+        self._schedule_refresh()
         GLib.idle_add(self._on_result, "stored", index, ok, None)
 
     def _cmd_store_preset(self, preset: dict, name: str, index: int, hold: dict | None, restore: bool) -> None:
@@ -267,7 +308,7 @@ class AmpWorker(threading.Thread):
         except Exception as err:
             GLib.idle_add(self._on_result, "stored", index, False, str(err))
             raise
-        self._refresh_requested = True
+        self._schedule_refresh(WRITE_SETTLE_SECONDS)
         GLib.idle_add(self._on_result, "stored", index, ok, None)
 
     def _track(self, event) -> None:
@@ -289,12 +330,24 @@ class AmpWorker(threading.Thread):
     def _cmd_recall(self, index: int) -> None:
         if not self.thr.recall(index):
             GLib.idle_add(self._on_error, f"The amp didn't load user memory {index + 1}.")
-        self._refresh_requested = True
+        self._schedule_refresh(RECALL_SETTLE_SECONDS)
 
     def _pump_events(self) -> None:
         for event in self.thr.poll_events(timeout=0.04):
-            if event.opcode == 0x03 or (event.opcode == 0x02 and event.param == "recalled"):
-                self._refresh_requested = True
+            if event.opcode == 0x03:
+                # Model changes arrive in bursts while a composite knob moves.
+                if not self._refresh_requested or self._refresh_event_driven:
+                    self._schedule_refresh(EVENT_QUIET_SECONDS, event_driven=True)
+                GLib.idle_add(self._on_event, event)
+            elif event.opcode == 0x02 and event.param == "recalled":
+                self._schedule_refresh(RECALL_SETTLE_SECONDS)
             elif event.opcode == 0x04:
                 self._track(event)
                 GLib.idle_add(self._on_event, event)
+            # Any real device activity keeps a pending event-driven refresh waiting for
+            # a quiet gap. User/write refreshes use a short settle and are not delayed by
+            # this window; 0x02 is a response to our own dump/recall.
+            if self._refresh_requested and self._refresh_event_driven and event.opcode != 0x02:
+                self._refresh_not_before = max(
+                    self._refresh_not_before, time.monotonic() + EVENT_QUIET_SECONDS
+                )

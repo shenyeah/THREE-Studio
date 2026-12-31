@@ -4,3 +4,6 @@ build/
 dist/
 .venv/
 *.AppImage
+
+# ShipStudio metadata
+.shipstudio/

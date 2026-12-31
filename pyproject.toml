@@ -33,5 +33,8 @@ thr2-gui = "thr2.gui.app:main"
 [tool.setuptools]
 packages = ["thr2", "thr2.gui"]
 
+[tool.setuptools.package-data]
+thr2 = ["data/*.json", "data/*.md"]
+
 [tool.setuptools.dynamic]
 version = {attr = "thr2.__version__"}

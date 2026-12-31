@@ -62,6 +62,20 @@ EFFECT_TYPES = {
     "FX4": [("StandardSpring", "Spring"), ("LargePlate1", "Plate"), ("ReallyLargeHall", "Hall"),
             ("SmallRoom1", "Room")],
 }
+# Exact parameter lists per effect model (same definitions as thr_models.json).
+EFFECT_PARAMS = {
+    "RedComp": ("Sustain", "Level"),
+    "StereoSquareChorus": ("Depth", "Feedback", "Freq", "Pre"),
+    "L6Flanger": ("Depth", "Freq"),
+    "Phaser": ("Feedback", "Speed"),
+    "BiasTremolo": ("Depth", "Speed"),
+    "TapeEcho": ("Time", "Bass", "Treble", "Feedback"),
+    "L6DigitalDelay": ("Time", "Bass", "Treble", "Feedback"),
+    "StandardSpring": ("Time", "Tone"),
+    "LargePlate1": ("Decay", "PreDelay", "Tone"),
+    "ReallyLargeHall": ("Decay", "PreDelay", "Tone"),
+    "SmallRoom1": ("Decay", "PreDelay", "Tone"),
+}
 PARAM_LABELS = {
     "Drive": "Gain", "Mid": "Middle", "Freq": "Rate", "Pre": "Pre-delay", "PreDelay": "Pre-delay",
 }
@@ -103,6 +117,7 @@ class EffectSlot:
         self.types = EFFECT_TYPES[unit]
         self.current_type = None
         self.param_knobs: list[Knob] = []
+        self._param_cache: dict[str, dict[str, float]] = {}
         self._syncing = False
 
         self.switch = Gtk.Switch()
@@ -124,6 +139,7 @@ class EffectSlot:
         body.append(self.knobs)
         window.bind(("GuitarProc", f"{unit}Mix"), self.mix.set_wire_value)
         window.bind(("GuitarProc", f"{unit}Enable"), self.set_enabled)
+        window.bind((self.unit, "type"), self.set_type)
 
     def _enable_changed(self, switch, _pspec) -> None:
         self._show_enabled(switch.get_active())
@@ -145,42 +161,84 @@ class EffectSlot:
         self.switch.set_active(bool(value))
         self._syncing = False
 
+    @staticmethod
+    def _unit_values(unit) -> dict[str, float]:
+        return {
+            key.removesuffix("State"): float(value)
+            for key, value in unit.params.items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        }
+
+    def set_type(self, type_name) -> None:
+        """Reflect an amp 0x03 model-change event in the picker and parameter knobs."""
+        if not isinstance(type_name, str) or type_name == self.current_type:
+            return
+        if type_name not in EFFECT_PARAMS and not any(symbol == type_name for symbol, _ in self.types):
+            return
+        syncing, self._syncing = self._syncing, True
+        try:
+            if self.dropdown is not None:
+                symbols = [symbol for symbol, _ in self.types]
+                if type_name in symbols:
+                    self.dropdown.set_selected(symbols.index(type_name))
+            self._rebuild_params(type_name, self._param_cache.get(type_name, {}))
+        finally:
+            self._syncing = syncing
+
     def apply(self, patch) -> None:
         proc = patch.find("GuitarProc")
         unit = patch.find(self.unit)
         self._syncing = True
-        if proc:
-            self.switch.set_active(bool(proc.params.get(f"{self.unit}EnableState")))
-            self._show_enabled(self.switch.get_active())
-            self.mix.set_wire_value(proc.params.get(f"{self.unit}MixState"))
-        if unit and unit.type != self.current_type:
-            self._rebuild_params(unit)
-        elif unit:
-            for knob in self.param_knobs:
-                knob.set_wire_value(unit.params.get(f"{knob.param}State"))
-        if unit and self.dropdown:
-            names = [t[0] for t in self.types]
-            if unit.type in names:
-                self.dropdown.set_selected(names.index(unit.type))
-        self._syncing = False
+        try:
+            if proc:
+                self.switch.set_active(bool(proc.params.get(f"{self.unit}EnableState")))
+                self._show_enabled(self.switch.get_active())
+                self.mix.set_wire_value(proc.params.get(f"{self.unit}MixState"))
+            if unit:
+                values = self._unit_values(unit)
+                self._param_cache[unit.type] = values
+                if unit.type != self.current_type:
+                    self._rebuild_params(unit.type, values)
+                else:
+                    for knob in self.param_knobs:
+                        if knob.param in values:
+                            knob.set_wire_value(values[knob.param])
+                if self.dropdown:
+                    names = [t[0] for t in self.types]
+                    if unit.type in names:
+                        self.dropdown.set_selected(names.index(unit.type))
+        finally:
+            self._syncing = False
 
-    def _rebuild_params(self, unit) -> None:
+    def _clear_param_knobs(self) -> None:
         for knob in self.param_knobs:
             self.knobs.remove(knob)
             self.window.bindings.pop((self.unit, knob.param), None)
         self.param_knobs = []
-        self.current_type = unit.type
-        for key, value in unit.params.items():
-            param = key.removesuffix("State")
-            if param in HIDDEN_PARAMS or not isinstance(value, float):
+
+    def _bind_param(self, param: str, knob: Knob) -> None:
+        def update(value, p=param, k=knob):
+            k.set_wire_value(value)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                self._param_cache.setdefault(self.current_type, {})[p] = float(value)
+        self.window.bind((self.unit, param), update)
+
+    def _rebuild_params(self, type_name: str, values: dict[str, float] | None = None) -> None:
+        self._clear_param_knobs()
+        self.current_type = type_name
+        values = values or {}
+        params = EFFECT_PARAMS.get(type_name) or tuple(values)
+        for param in params:
+            if param in HIDDEN_PARAMS:
                 continue
             knob = Knob(PARAM_LABELS.get(param, param),
                         lambda v, p=param: self.window.worker.set_param(self.unit, p, v), self.window.steps)
             knob.param = param
-            knob.set_wire_value(value)
+            if param in values:
+                knob.set_wire_value(values[param])
             self.knobs.append(knob)
             self.param_knobs.append(knob)
-            self.window.bind((self.unit, param), knob.set_wire_value)
+            self._bind_param(param, knob)
 
 
 class THRWindow(Adw.ApplicationWindow):
@@ -566,6 +624,7 @@ class THRWindow(Adw.ApplicationWindow):
         line.append(self.keep_knobs)
         body.append(line)
         self.bind(("GuitarProc", "SpkSimType"), self._set_cab)
+        self.bind(("Amp", "type"), self._set_amp_type)
 
         knobs = knob_row()
         self.amp_knobs = {}
@@ -745,10 +804,7 @@ class THRWindow(Adw.ApplicationWindow):
 
         amp = patch.find("Amp")
         if amp:
-            pair = AMP_NAMES.get(amp.type, "").split(" / ")
-            if len(pair) == 2:
-                self.category.set_selected(CATEGORIES.index(pair[0]))
-                self.character.set_active_name(pair[1])
+            self._set_amp_type(amp.type)
             for param, knob in self.amp_knobs.items():
                 knob.set_wire_value(amp.params.get(f"{param}State"))
         proc = patch.find("GuitarProc")
@@ -782,9 +838,11 @@ class THRWindow(Adw.ApplicationWindow):
 
     def _on_event(self, event) -> None:
         self._syncing = True
-        for update in self.bindings.get((event.unit, event.param), []):
-            update(event.value)
-        self._syncing = False
+        try:
+            for update in self.bindings.get((event.unit, event.param), []):
+                update(event.value)
+        finally:
+            self._syncing = False
         if self.state and not self.state.system.get("user_setting_changed"):
             self.state.system["user_setting_changed"] = 1
             self.title_widget.set_subtitle(self.title_widget.get_subtitle() + ", edited")
@@ -797,6 +855,20 @@ class THRWindow(Adw.ApplicationWindow):
         symbol = AMP_GRID.get((category, character))
         if symbol:
             self.worker.submit("unit_type", "Amp", symbol, self.keep_knobs.get_active())
+
+    def _set_amp_type(self, type_name) -> None:
+        """Reflect an amp 0x03 model-change event in the category/character pickers."""
+        if not isinstance(type_name, str):
+            return
+        pair = AMP_NAMES.get(type_name, "").split(" / ")
+        if len(pair) != 2 or pair[0] not in CATEGORIES or pair[1] not in CHARACTERS:
+            return
+        syncing, self._syncing = self._syncing, True
+        try:
+            self.category.set_selected(CATEGORIES.index(pair[0]))
+            self.character.set_active_name(pair[1])
+        finally:
+            self._syncing = syncing
 
     def _keep_changed(self, button) -> None:
         self.prefs["keep_knobs"] = button.get_active()
