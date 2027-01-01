@@ -51,10 +51,22 @@ ENUM_PARAMS = frozenset({
     ("GuitarProc", "FX3MixType"), ("GuitarProc", "FX4MixType"),
     ("FX2", "SyncSelect"), ("FX3", "SyncSelect"),
 })
+GLOBAL_BOOL_PARAMS = frozenset({
+    "GuitarProcEnable", "UsbInSel", "TunerEnable", "AudioEQEnable",
+    "OutputLimiterEnable", "DEQEnable", "DEQGTEnable", "ExtendedStereoEnable",
+    "HPEnable", "GuitarMute", "GuitarDIEnable", "UsbOutSel",
+    "GuitarEQEnable", "UsbEchoBackEnable",
+})
+
+
+def _is_global_unit(unit: str | int) -> bool:
+    return unit in ("global", GLOBAL_UNIT)
 
 
 def param_type(unit: str | int, param: str) -> int:
     """The wire type word for a parameter write: 2 enum, 3 bool, 4 float."""
+    if _is_global_unit(unit):
+        return TYPE_BOOL if param in GLOBAL_BOOL_PARAMS else TYPE_FLOAT
     if (unit, param) in BOOL_PARAMS:
         return TYPE_BOOL
     if (unit, param) in ENUM_PARAMS:
@@ -358,7 +370,7 @@ class THR:
     def set_param(self, unit: str | int, param: str, value: float) -> bool:
         """Set a parameter. Floats are 0.0 to 1.0 on the wire; bools/enums use their type word."""
         LOG.debug("set %s.%s = %.4f", unit, param, value)
-        ukey = GLOBAL_UNIT if unit in (GLOBAL_UNIT, "global") else self.key(unit)
+        ukey = GLOBAL_UNIT if _is_global_unit(unit) else self.key(unit)
         value_type = param_type(unit, param)
         body = words(ukey, self.key(param), value_type, param_word(value_type, value))
         return self.command(0, 0x0A, body).ok
@@ -377,7 +389,7 @@ class THR:
                 if step[0] == "type":
                     bodies.append((step, 0x08, words(self.key(step[1]), self.key(step[2]))))
                 else:
-                    ukey = GLOBAL_UNIT if step[1] == "global" else self.key(step[1])
+                    ukey = GLOBAL_UNIT if _is_global_unit(step[1]) else self.key(step[1])
                     value_type = param_type(step[1], step[2])
                     bodies.append((step, 0x0A, words(ukey, self.key(step[2]), value_type,
                                                      param_word(value_type, step[3]))))

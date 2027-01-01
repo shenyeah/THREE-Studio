@@ -11,7 +11,8 @@ from unittest.mock import Mock, patch
 
 from thr2 import cli
 from thr2.client import (
-    BOOL_PARAMS, ENUM_PARAMS, THR, THRError, TYPE_BOOL, TYPE_ENUM, TYPE_FLOAT, param_type,
+    BOOL_PARAMS, ENUM_PARAMS, GLOBAL_BOOL_PARAMS, GLOBAL_UNIT, THR, THRError,
+    TYPE_BOOL, TYPE_ENUM, TYPE_FLOAT, param_type,
 )
 from thr2.sysex import Frame, float_word, unpack_words, words
 
@@ -113,13 +114,26 @@ class MissedAnswerTest(unittest.TestCase):
 SYMBOLS = [
     "Amp", "Drive", "GuitarProc", "SpkSimType", "GateEnable", "FX2", "SyncSelect",
     "Tuner", "Enable", "FX1Enable", "FX2MixType", "StereoSquareChorus",
+    "GuitarProcEnable", "UsbInSel", "TunerEnable", "AudioEQEnable",
+    "OutputLimiterEnable", "DEQEnable", "DEQGTEnable", "ExtendedStereoEnable",
+    "HPEnable", "GuitarMute", "GuitarDIEnable", "UsbOutSel",
+    "GuitarEQEnable", "UsbEchoBackEnable",
+    "GuitarVolume", "AudioVolume", "USBOutLevel",
 ]
+
+GLOBAL_BOOL_NAMES = {
+    "GuitarProcEnable", "UsbInSel", "TunerEnable", "AudioEQEnable",
+    "OutputLimiterEnable", "DEQEnable", "DEQGTEnable", "ExtendedStereoEnable",
+    "HPEnable", "GuitarMute", "GuitarDIEnable", "UsbOutSel",
+    "GuitarEQEnable", "UsbEchoBackEnable",
+}
 
 
 class TypedParamWriteTest(unittest.TestCase):
     def test_known_bool_and_enum_params_are_classified(self):
         self.assertEqual(len(ENUM_PARAMS), 8)
         self.assertEqual(len(BOOL_PARAMS), 7)
+        self.assertEqual(GLOBAL_BOOL_PARAMS, GLOBAL_BOOL_NAMES)
         self.assertEqual(param_type("GuitarProc", "SpkSimType"), TYPE_ENUM)
         self.assertEqual(param_type("GuitarProc", "FX4MixType"), TYPE_ENUM)
         self.assertEqual(param_type("FX2", "SyncSelect"), TYPE_ENUM)
@@ -127,6 +141,19 @@ class TypedParamWriteTest(unittest.TestCase):
         self.assertEqual(param_type("GuitarProc", "GateEnable"), TYPE_BOOL)
         self.assertEqual(param_type("GuitarProc", "AmpEnable"), TYPE_BOOL)
         self.assertEqual(param_type("Amp", "Drive"), TYPE_FLOAT)
+
+    def test_global_bool_params_are_classified_for_both_unit_forms(self):
+        for name in GLOBAL_BOOL_NAMES:
+            with self.subTest(name=name):
+                self.assertEqual(param_type("global", name), TYPE_BOOL)
+                self.assertEqual(param_type(GLOBAL_UNIT, name), TYPE_BOOL)
+        for name in ("GuitarVolume", "AudioVolume", "USBOutLevel", "TunerReference"):
+            with self.subTest(name=name):
+                self.assertEqual(param_type("global", name), TYPE_FLOAT)
+                self.assertEqual(param_type(GLOBAL_UNIT, name), TYPE_FLOAT)
+        # Current-tone mappings do not turn into global bools via a different unit.
+        for name in GLOBAL_BOOL_NAMES:
+            self.assertEqual(param_type("GuitarProc", name), TYPE_FLOAT)
 
     def test_set_param_sends_matching_type_word(self):
         thr = THR(midi=ScriptedMidi(), symbols=SYMBOLS)
@@ -169,6 +196,69 @@ class TypedParamWriteTest(unittest.TestCase):
         ])
         self.assertEqual(sent[-2], (0, words(0x08, 8)))  # type step header
         self.assertEqual(sent[-1], (0, words(5, 11)))    # FX2 -> StereoSquareChorus
+
+    def test_set_param_encodes_global_bools_as_type_bool_ints(self):
+        thr = THR(midi=ScriptedMidi(), symbols=SYMBOLS)
+        with patch.object(thr, "command", return_value=Mock(ok=True)) as command:
+            for name in sorted(GLOBAL_BOOL_NAMES):
+                with self.subTest(name=name, unit="global"):
+                    thr.set_param("global", name, 1.0)
+                    self.assertEqual(
+                        unpack_words(command.call_args.args[2]),
+                        [GLOBAL_UNIT, SYMBOLS.index(name), TYPE_BOOL, 1],
+                    )
+                with self.subTest(name=name, unit=GLOBAL_UNIT):
+                    thr.set_param(GLOBAL_UNIT, name, 0.0)
+                    self.assertEqual(
+                        unpack_words(command.call_args.args[2]),
+                        [GLOBAL_UNIT, SYMBOLS.index(name), TYPE_BOOL, 0],
+                    )
+            thr.set_param("global", "ExtendedStereoEnable", True)
+            self.assertEqual(
+                unpack_words(command.call_args.args[2]),
+                [GLOBAL_UNIT, SYMBOLS.index("ExtendedStereoEnable"), TYPE_BOOL, 1],
+            )
+            thr.set_param(GLOBAL_UNIT, "UsbEchoBackEnable", False)
+            self.assertEqual(
+                unpack_words(command.call_args.args[2]),
+                [GLOBAL_UNIT, SYMBOLS.index("UsbEchoBackEnable"), TYPE_BOOL, 0],
+            )
+            thr.set_param("global", "GuitarVolume", 0.5)
+            self.assertEqual(
+                unpack_words(command.call_args.args[2]),
+                [GLOBAL_UNIT, SYMBOLS.index("GuitarVolume"), TYPE_FLOAT, float_word(0.5)],
+            )
+            thr.set_param(GLOBAL_UNIT, "USBOutLevel", 12.0)
+            self.assertEqual(
+                unpack_words(command.call_args.args[2]),
+                [GLOBAL_UNIT, SYMBOLS.index("USBOutLevel"), TYPE_FLOAT, float_word(12.0)],
+            )
+        self.assertTrue(all(c.args[:2] == (0, 0x0A) for c in command.call_args_list))
+
+    def test_batch_mixes_global_bools_floats_and_tone_params(self):
+        thr = THR(midi=ScriptedMidi(), symbols=SYMBOLS)
+        sent = []
+        steps = [
+            ("param", "global", "ExtendedStereoEnable", 1.0),
+            ("param", "global", "GuitarVolume", 0.5),
+            ("param", "GuitarProc", "GateEnable", 0.0),
+            ("param", "GuitarProc", "SpkSimType", 3.0),
+            ("param", GLOBAL_UNIT, "GuitarProcEnable", 0.0),
+            ("param", "global", "USBOutLevel", 12.0),
+        ]
+        with patch.object(thr, "_send", side_effect=lambda ab, payload: sent.append((ab, payload))), \
+             patch.object(thr, "_await_answer", return_value=Mock(ok=True)):
+            notes = thr.batch(steps, window=6)
+        self.assertEqual(notes, [])
+        bodies = [unpack_words(payload) for ab, payload in sent[1::2]]
+        self.assertEqual(bodies, [
+            [GLOBAL_UNIT, SYMBOLS.index("ExtendedStereoEnable"), TYPE_BOOL, 1],
+            [GLOBAL_UNIT, SYMBOLS.index("GuitarVolume"), TYPE_FLOAT, float_word(0.5)],
+            [2, SYMBOLS.index("GateEnable"), TYPE_BOOL, 0],
+            [2, SYMBOLS.index("SpkSimType"), TYPE_ENUM, 3],
+            [GLOBAL_UNIT, SYMBOLS.index("GuitarProcEnable"), TYPE_BOOL, 0],
+            [GLOBAL_UNIT, SYMBOLS.index("USBOutLevel"), TYPE_FLOAT, float_word(12.0)],
+        ])
 
     def test_cli_cab_sends_enum_type(self):
         thr = THR(midi=ScriptedMidi(), symbols=SYMBOLS)
