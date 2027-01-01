@@ -15,6 +15,11 @@ from pathlib import Path
 from .patch import Patch
 
 SCHEMA = "L6Preset"
+DEVICE = 0x240002  # THR-II electric presets (.thrl6p): official samples all use 2359298
+OTHER_DEVICES = {
+    0x240003: "acoustic preset (.thral6p)",
+    0x240004: "TM preset (.thrtml6p)",
+}
 FX_GROUPS = {
     "THRGroupFX1Compressor": "FX1",
     "THRGroupFX2Effect": "FX2",
@@ -40,6 +45,15 @@ def validate(preset: dict) -> dict:
     tone = preset.get("data", {}).get("tone") if isinstance(preset, dict) else None
     if not isinstance(tone, dict) or "THRGroupAmp" not in tone:
         raise PresetError("Not a THR-II preset: no data.tone.THRGroupAmp.")
+    device = preset["data"].get("device")
+    if device is not None and (not isinstance(device, int) or isinstance(device, bool) or device != DEVICE):
+        numeric = isinstance(device, int) and not isinstance(device, bool)
+        hint = OTHER_DEVICES.get(device, "different device") if numeric else "different device"
+        shown = f"0x{device:06x}" if numeric else repr(device)
+        raise PresetError(
+            f"This preset targets a different THR-II device ({shown}, {hint}); "
+            f"only THR-II electric presets (device 0x{DEVICE:06x}, .thrl6p) are supported."
+        )
     return preset
 
 
@@ -226,7 +240,7 @@ def to_patch(preset: dict, base: Patch, hold: dict | None = None) -> Patch:
     return patch
 
 
-def from_patch(patch: Patch, name: str, device: int = 0x240002, firmware: int = 0) -> dict:
+def from_patch(patch: Patch, name: str, device: int = DEVICE, firmware: int = 0) -> dict:
     """Build a .thrl6p preset from a patch dump of the amp's current settings."""
     proc = patch.find(PROC)
     amp = patch.find("Amp")

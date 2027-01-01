@@ -354,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with THR.open(via=args.via) as thr:
             COMMANDS[args.command](thr, args)
-    except (DeviceNotFound, THRError) as err:
+    except (DeviceNotFound, THRError, thrl6p.PresetError) as err:
         print(f"thr2: {err}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
