@@ -1,13 +1,19 @@
 """Client behavior against a scripted transport (no amp needed)."""
 
 import json
+import io
+from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from thr2.client import THR, THRError
-from thr2.sysex import Frame, words
+from thr2 import cli
+from thr2.client import (
+    BOOL_PARAMS, ENUM_PARAMS, THR, THRError, TYPE_BOOL, TYPE_ENUM, TYPE_FLOAT, param_type,
+)
+from thr2.sysex import Frame, float_word, unpack_words, words
 
 
 class ScriptedMidi:
@@ -102,6 +108,75 @@ class MissedAnswerTest(unittest.TestCase):
         command.assert_called_once_with(
             1, 0x0C, words(0xFFFFFFFF), standalone=True, timeout=1.0, quiet=True
         )
+
+
+SYMBOLS = [
+    "Amp", "Drive", "GuitarProc", "SpkSimType", "GateEnable", "FX2", "SyncSelect",
+    "Tuner", "Enable", "FX1Enable", "FX2MixType", "StereoSquareChorus",
+]
+
+
+class TypedParamWriteTest(unittest.TestCase):
+    def test_known_bool_and_enum_params_are_classified(self):
+        self.assertEqual(len(ENUM_PARAMS), 8)
+        self.assertEqual(len(BOOL_PARAMS), 7)
+        self.assertEqual(param_type("GuitarProc", "SpkSimType"), TYPE_ENUM)
+        self.assertEqual(param_type("GuitarProc", "FX4MixType"), TYPE_ENUM)
+        self.assertEqual(param_type("FX2", "SyncSelect"), TYPE_ENUM)
+        self.assertEqual(param_type("Tuner", "Enable"), TYPE_ENUM)
+        self.assertEqual(param_type("GuitarProc", "GateEnable"), TYPE_BOOL)
+        self.assertEqual(param_type("GuitarProc", "AmpEnable"), TYPE_BOOL)
+        self.assertEqual(param_type("Amp", "Drive"), TYPE_FLOAT)
+
+    def test_set_param_sends_matching_type_word(self):
+        thr = THR(midi=ScriptedMidi(), symbols=SYMBOLS)
+        with patch.object(thr, "command", return_value=Mock(ok=True)) as command:
+            thr.set_param("GuitarProc", "SpkSimType", 13.0)
+            body = command.call_args.args[2]
+            self.assertEqual(unpack_words(body), [2, 3, 2, 13])
+            thr.set_param("GuitarProc", "GateEnable", 1.0)
+            self.assertEqual(unpack_words(command.call_args.args[2]), [2, 4, 3, 1])
+            thr.set_param("GuitarProc", "GateEnable", 0.0)
+            self.assertEqual(unpack_words(command.call_args.args[2]), [2, 4, 3, 0])
+            thr.set_param("Amp", "Drive", 0.5)
+            self.assertEqual(unpack_words(command.call_args.args[2]), [0, 1, 4, float_word(0.5)])
+            thr.set_param("Tuner", "Enable", 1.0)
+            self.assertEqual(unpack_words(command.call_args.args[2]), [7, 8, 2, 1])
+            thr.set_param("FX2", "SyncSelect", 1.0)
+            self.assertEqual(unpack_words(command.call_args.args[2]), [5, 6, 2, 1])
+        self.assertEqual(command.call_count, 6)
+        self.assertTrue(all(c.args[:2] == (0, 0x0A) for c in command.call_args_list))
+
+    def test_batch_encodes_bool_and_enum_types(self):
+        thr = THR(midi=ScriptedMidi(), symbols=SYMBOLS)
+        sent = []
+        steps = [
+            ("param", "GuitarProc", "SpkSimType", 13.0),
+            ("param", "GuitarProc", "FX2MixType", 1.0),
+            ("param", "GuitarProc", "GateEnable", 1.0),
+            ("param", "GuitarProc", "SpkSimType", 3.0),
+            ("param", "Amp", "Drive", 0.5),
+            ("type", "FX2", "StereoSquareChorus"),
+        ]
+        with patch.object(thr, "_send", side_effect=lambda ab, payload: sent.append((ab, payload))), \
+             patch.object(thr, "_await_answer", return_value=Mock(ok=True)):
+            notes = thr.batch(steps, window=6)
+        self.assertEqual(notes, [])
+        bodies = [unpack_words(payload) for ab, payload in sent[1::2]]
+        self.assertEqual(bodies[:5], [
+            [2, 3, 2, 13], [2, 10, 2, 1], [2, 4, 3, 1], [2, 3, 2, 3],
+            [0, 1, 4, float_word(0.5)],
+        ])
+        self.assertEqual(sent[-2], (0, words(0x08, 8)))  # type step header
+        self.assertEqual(sent[-1], (0, words(5, 11)))    # FX2 -> StereoSquareChorus
+
+    def test_cli_cab_sends_enum_type(self):
+        thr = THR(midi=ScriptedMidi(), symbols=SYMBOLS)
+        with patch.object(thr, "command", return_value=Mock(ok=True)) as command, \
+             redirect_stdout(io.StringIO()):
+            cli.cmd_cab(thr, SimpleNamespace(cab="3"))
+            self.assertEqual(unpack_words(command.call_args.args[2]), [2, 3, 2, 3])
+        self.assertEqual(command.call_args.args[:2], (0, 0x0A))
 
 
 if __name__ == "__main__":

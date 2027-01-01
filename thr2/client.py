@@ -40,6 +40,34 @@ TYPE_ENUM = 2
 TYPE_BOOL = 3
 TYPE_FLOAT = 4
 
+BOOL_PARAMS = frozenset({
+    ("GuitarProc", "FX1Enable"), ("GuitarProc", "FX2Enable"), ("GuitarProc", "FX3Enable"),
+    ("GuitarProc", "FX4Enable"), ("GuitarProc", "AmpEnable"), ("GuitarProc", "GateEnable"),
+    ("GuitarProc", "SpkSimEnable"),
+})
+ENUM_PARAMS = frozenset({
+    ("Tuner", "Enable"), ("GuitarProc", "SpkSimType"),
+    ("GuitarProc", "FX1MixType"), ("GuitarProc", "FX2MixType"),
+    ("GuitarProc", "FX3MixType"), ("GuitarProc", "FX4MixType"),
+    ("FX2", "SyncSelect"), ("FX3", "SyncSelect"),
+})
+
+
+def param_type(unit: str | int, param: str) -> int:
+    """The wire type word for a parameter write: 2 enum, 3 bool, 4 float."""
+    if (unit, param) in BOOL_PARAMS:
+        return TYPE_BOOL
+    if (unit, param) in ENUM_PARAMS:
+        return TYPE_ENUM
+    return TYPE_FLOAT
+
+
+def param_word(value_type: int, value: float | bool | int) -> int:
+    """Encode a parameter value as the 32-bit word that follows the type word."""
+    if value_type == TYPE_FLOAT:
+        return float_word(float(value))
+    return int(value)
+
 SYSTEM_SETTINGS = {
     "user_setting": 0x00,
     "user_setting_changed": 0x01,
@@ -328,10 +356,11 @@ class THR:
         return decode_value(answer.words[1], answer.words[2])
 
     def set_param(self, unit: str | int, param: str, value: float) -> bool:
-        """Set a float parameter. Values are 0.0 to 1.0 on the wire; most UIs show 0 to 100."""
+        """Set a parameter. Floats are 0.0 to 1.0 on the wire; bools/enums use their type word."""
         LOG.debug("set %s.%s = %.4f", unit, param, value)
         ukey = GLOBAL_UNIT if unit in (GLOBAL_UNIT, "global") else self.key(unit)
-        body = words(ukey, self.key(param), TYPE_FLOAT, float_word(value))
+        value_type = param_type(unit, param)
+        body = words(ukey, self.key(param), value_type, param_word(value_type, value))
         return self.command(0, 0x0A, body).ok
 
     def batch(self, steps: list[tuple], window: int = 6, progress=None) -> list[str]:
@@ -349,7 +378,9 @@ class THR:
                     bodies.append((step, 0x08, words(self.key(step[1]), self.key(step[2]))))
                 else:
                     ukey = GLOBAL_UNIT if step[1] == "global" else self.key(step[1])
-                    bodies.append((step, 0x0A, words(ukey, self.key(step[2]), TYPE_FLOAT, float_word(step[3]))))
+                    value_type = param_type(step[1], step[2])
+                    bodies.append((step, 0x0A, words(ukey, self.key(step[2]), value_type,
+                                                     param_word(value_type, step[3]))))
             except THRError as err:
                 notes.append(f"{step[1]} {step[2]}: {err}")
         started = time.monotonic()
