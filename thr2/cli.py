@@ -265,7 +265,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="thr2", description="Control a Yamaha THR-II amp over USB or Bluetooth.")
     parser.add_argument("--debug", action="store_true", help="Print the connection log and every raw frame")
     parser.add_argument("--via", choices=("auto", "usb", "bluetooth"), default="auto",
-                        help="Connection to use. auto prefers USB, then a connected Bluetooth amp.")
+                        help="Connection to use. auto prefers USB (on macOS auto stays on USB; "
+                             "use bluetooth for the LE_THRII port).")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("info", help="Show firmware, system settings, volumes, and preset names")

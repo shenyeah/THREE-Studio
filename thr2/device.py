@@ -117,6 +117,8 @@ def release_bluetooth() -> None:
     Bluetooth link coming up, and stays silent until it's turned off and on, even after the
     link drops. BlueZ reconnects a paired amp by itself, so this disconnects it and stops
     BlueZ reconnecting it. Connect over Bluetooth in the app brings it back.
+
+    Linux uses BlueZ; on macOS BLE is a separate CoreMIDI port (LE_THRII), so this is a no-op.
     """
     if sys.platform == "darwin":
         return
@@ -133,12 +135,13 @@ def open_transport(via: str = "auto", bluetooth: bool = True):
 
     ``auto`` prefers USB. Without USB it uses a paired THR-II Wireless over Bluetooth,
     asking BlueZ to connect it if needed. ``usb`` and ``bluetooth`` force one or the other.
+    On macOS both paths use CoreMIDI: USB matches the THR10II/THR30II port and
+    ``bluetooth`` matches the ``LE_THRII`` BLE-MIDI port. ``auto`` stays on USB on macOS
+    and never silently switches to Bluetooth.
     """
     if sys.platform == "darwin":
-        if via == "bluetooth":
-            raise DeviceNotFound("Direct Bluetooth LE is not supported on macOS. Use USB.")
         from .coremidi import CoreMidi
-        return CoreMidi()
+        return CoreMidi(via="bluetooth" if via in ("bluetooth", "ble") else "usb")
     usb_error = None
     if via in ("auto", "usb"):
         try:

@@ -1,6 +1,6 @@
 # macOS 本地调试
 
-本分支基于上游 1.0.3（8c61889）。macOS 通过 python-rtmidi 调用 CoreMIDI。Linux 仍走上游 ALSA / BlueZ 路径。
+本分支基于上游 1.0.3（8c61889）。macOS 通过 python-rtmidi 调用 CoreMIDI（USB 与 `LE_THRII` BLE-MIDI 都走 CoreMIDI）。Linux 仍走上游 ALSA / BlueZ 路径。
 
 ## 启动
 
@@ -10,9 +10,20 @@
 ./macos.command --demo
 ./macos.command
 .venv/bin/thr2 --debug info
+.venv/bin/thr2 --via bluetooth info
 ```
 
 演示使用上游示例数据，红色 USB 图标也来自模拟状态。正常模式会自动尝试连接。连接前关闭 THR Remote，使用 USB 数据线连接一台 THR-II，开机后检查设备型号和固件。首次调试先读取状态和观察实体旋钮，避免覆盖音箱记忆槽。
+
+## macOS BLE-MIDI（`LE_THRII`）
+
+macOS 的 BLE-MIDI 由系统 CoreMIDI 暴露为 `LE_THRII <非 ASCII 后缀>` 端口，不需要移植 Linux BlueZ / GATT / PipeWire 路径。`thr2/coremidi.py` 按端口名中的 `LE_THRII`（忽略大小写、兼容后缀）选择 BLE 端口，BLE 传输的 `kind` 为 `BLE`（USB 仍为 `USB`），帧日志标签相应为 `ble` / `usb`。
+
+- 默认 `--via auto` / `--via usb` 仍只匹配 USB 的 THR10II/THR30II CoreMIDI 端口，**不会静默切到 BLE**；只有显式 `--via bluetooth`（或代码中 `CoreMidi(via="bluetooth")`）才选择 `LE_THRII`，即使 USB 端口同时存在也选 BLE。若没有 `LE_THRII` 端口会给出明确错误（提示打开音箱蓝牙/配对连接 `LE_THRII`、THR10II Wireless 同时按住 `[USER MEMORY 4]`+`[5]` 启用蓝牙），不会误选 USB，也不会崩溃。
+- 验证端口是否出现可用 `.venv/bin/python -c 'import rtmidi; print(rtmidi.MidiIn().get_ports(), rtmidi.MidiOut().get_ports())'`；USB 连接时 `THR10II WIRELESS` 与 `LE_THRII <后缀>` 会同时列出。
+- GUI 等待页在 macOS 也显示 “Connect over Bluetooth” 按钮（走 `worker.connect_bluetooth()` → `via="bluetooth"`），蓝牙指示灯可识别 `BLE` 传输；GUI 尚未做视觉实测。
+- 时序（THR10II Wireless 1.50.0b 实测）：BLE 短读取约 57–74 ms/项（USB 3–5 ms）、当前音色 dump 约 815–832 ms（USB 约 102–103 ms）、握手约 0.54–0.57 s。后续 UI 旋钮实时同步/批量写入需要节流、合并与批量发送，不能直接套用 USB 节奏。
+- 已验证（只读，见项目根目录 `THR-Studio-阶段4设备设置与BLE调研-2026-01-01.md` §9）：`LE_THRII` 握手、14 系统设置 + 4 新码、36 全局参数、当前音色 dump 与 USB 基线逐字节/逐值一致；USB↔BLE 顺序交替无冲突。**仍需真机验证**：BLE 写入/恢复、纯 BLE（拔 USB）、断线/断电重连、长时间稳定性、G10TII 无线演奏/蓝牙音频/USB 录音听感，以及与官方 THR Remote 并行。
 
 ## 重建本机环境
 
@@ -31,10 +42,10 @@ make check PYTHON="$prefix/bin/python"
 
 ## 验证范围
 
-- GTK 环境运行 64 项测试，包含虚拟 CoreMIDI 双向 SysEx 回环与内置符号表校验。精简版 .venv 缺少 GI，会跳过蓝牙与 GUI 相关测试。
+- GTK 环境运行 90 项测试，包含虚拟 CoreMIDI 双向 SysEx 回环、USB/BLE 端口选择与离线 fake-CoreMIDI 测试及内置符号表校验。精简版 .venv 缺少 GI，会跳过蓝牙与 GUI 相关测试。
 - 已验证演示渲染和无设备等待页。GTK 偶尔输出 skipped frame 警告。
-- 当前仅匹配含 THR10II 或 THR30II 的同名输入输出端口。若系统端口名称不同，用以下命令查看。THR10II Wireless 1.50.0b 实测完成 20 次 USB 握手、当前音色、全局音量和五个预设名称读取。未测试写入或实体旋钮联动。
-- 尚未移植 BlueZ 蓝牙直连和 PipeWire 录音电平表。
+- USB 默认仅匹配含 THR10II 或 THR30II 的同名输入输出端口；BLE 需 `--via bluetooth` 并匹配含 `LE_THRII` 的端口。若系统端口名称不同，用以下命令查看。USB 读写、系统/全局设置 A 组写入与 BLE 只读已在 THR10II Wireless 1.50.0b 实测；实体旋钮联动未测。
+- Linux BlueZ 蓝牙直连与 PipeWire 录音电平表仍未移植；macOS BLE 走 CoreMIDI，不依赖它们。
 
 ```sh
 .venv/bin/python -c 'import rtmidi; print(rtmidi.MidiIn().get_ports(), rtmidi.MidiOut().get_ports())'

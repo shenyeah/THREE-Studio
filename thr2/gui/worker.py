@@ -80,7 +80,7 @@ class AmpWorker(threading.Thread):
         self._wake.set()
 
     def connect_bluetooth(self) -> None:
-        """Ask BlueZ to connect a paired amp on the next attempt, then try right away."""
+        """Try Bluetooth on the next attempt, then try right away (BlueZ or CoreMIDI LE_THRII)."""
         self._force_bluetooth = True
         self._wake.set()
 

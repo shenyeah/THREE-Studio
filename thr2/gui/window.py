@@ -353,10 +353,9 @@ class THRWindow(Adw.ApplicationWindow):
         bt_button.add_css_class("suggested-action")
         bt_button.connect("clicked", self._connect_bluetooth)
         if sys.platform == "darwin":
-            self.link_bt.set_visible(False)
-            self.waiting.set_description("Turn on your THR-II and connect it via USB.")
-        else:
-            self.waiting.set_child(bt_button)
+            self.waiting.set_description("Turn on your THR-II and connect it via USB, or connect "
+                                         "LE_THRII over Bluetooth.")
+        self.waiting.set_child(bt_button)
         self.stack.add_named(self.waiting, "waiting")
         self.scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
                                            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
@@ -535,8 +534,9 @@ class THRWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
         active = self.transport if self._connected else None
+        active_bt = active in ("Bluetooth", "BLE")
         self.link_usb.set_state(usb_up or active == "USB", active == "USB")
-        self.link_bt.set_state(bt_up or active == "Bluetooth", active == "Bluetooth")
+        self.link_bt.set_state(bt_up or active_bt, active_bt)
         return GLib.SOURCE_CONTINUE
 
     def _show_console(self, _button) -> None:
