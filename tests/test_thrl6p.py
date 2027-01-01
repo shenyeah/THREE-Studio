@@ -310,10 +310,23 @@ class CliOfflineTest(unittest.TestCase):
                 cli.cmd_load(fake, SimpleNamespace(preset=str(out), keep_master=False,
                                                    keep_gain=False, verbose=False))
             self.assertEqual(len(fake.batch_calls), 1)
-            expected_steps = len(thrl6p.plan(saved))
-            self.assertEqual(len(fake.batch_calls[0]), expected_steps)
+            self.assertEqual(fake.batch_calls[0], [])
             backup = thrl6p.read(Path(tmp) / "last-tone-before-load.thrl6p")
             self.assertEqual(backup["data"]["meta"]["name"], "Before CLI Export")
+
+    def test_cli_load_only_sends_changed_steps(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(library, "CACHE", Path(tmp) / "community"):
+            out = Path(tmp) / "export.thrl6p"
+            with redirect_stdout(io.StringIO()):
+                cli.cmd_save(FakeCliTHR(make_patch()), SimpleNamespace(file=str(out), name="CLI Export"))
+            current = make_patch()
+            current.find("Amp").params["MasterState"] = 0.9
+            fake = FakeCliTHR(current)
+            with redirect_stdout(io.StringIO()):
+                cli.cmd_load(fake, SimpleNamespace(preset=str(out), keep_master=False,
+                                                   keep_gain=False, verbose=False))
+            self.assertEqual(fake.batch_calls, [[("param", "Amp", "Master", 0.5)]])
 
     def test_cli_reports_unsupported_preset_without_traceback(self):
         bad = json.loads(json.dumps(SAMPLE))

@@ -190,7 +190,7 @@ def cmd_load(thr: THR, args) -> None:
         hold[("Amp", "Master")] = amp.params.get("MasterState", 0.5)
     if args.keep_gain and amp:
         hold[("Amp", "Drive")] = amp.params.get("DriveState", 0.5)
-    skipped = thrl6p.apply(thr, preset, hold)
+    skipped = thrl6p.apply(thr, preset, hold, current=before)
     print(f"Loaded {name!r} into the amp's current tone.")
     print(f"To keep it, hold a USER MEMORY button on the amp for 2 seconds.")
     print(f"Your previous tone is saved as {backup_path}; load that file to undo.")
